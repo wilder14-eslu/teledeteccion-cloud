@@ -1,0 +1,45 @@
+# Orquestación como código (Databricks Asset Bundle)
+# Uso:  databricks bundle deploy -p DEFAULT
+#       databricks bundle run pipeline_lima_lst -p DEFAULT
+bundle:
+  name: lima-lst
+
+targets:
+  dev:
+    mode: development
+    default: true
+
+resources:
+  jobs:
+    pipeline_lima_lst:
+      name: pipeline_lima_lst
+      max_concurrent_runs: 1
+      tasks:
+        - task_key: bronze
+          notebook_task:
+            notebook_path: ./notebooks/01_bronze_catalogo_stac.py
+        - task_key: silver
+          depends_on: [{task_key: bronze}]
+          max_retries: 1
+          notebook_task:
+            notebook_path: ./notebooks/02_silver_celdas_spark.py
+        - task_key: gold
+          depends_on: [{task_key: silver}]
+          notebook_task:
+            notebook_path: ./notebooks/03_gold_grilla_y_exportacion.py
+        - task_key: features
+          depends_on: [{task_key: gold}]
+          notebook_task:
+            notebook_path: ./notebooks/04_features_spark.py
+        - task_key: modelos
+          depends_on: [{task_key: features}]
+          notebook_task:
+            notebook_path: ./notebooks/05_modelos_mlflow.py
+        - task_key: inferencia
+          depends_on: [{task_key: modelos}]
+          notebook_task:
+            notebook_path: ./notebooks/06_inferencia_batch.py
+        - task_key: app
+          depends_on: [{task_key: inferencia}]
+          notebook_task:
+            notebook_path: ./notebooks/07_exportar_app.py

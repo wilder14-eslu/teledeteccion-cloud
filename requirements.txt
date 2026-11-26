@@ -1,0 +1,19 @@
+# Entorno del cuaderno de demostración (Python 3.11 o 3.12)
+pystac-client>=0.8
+planetary-computer>=1.0
+rasterio>=1.3
+pyproj>=3.6
+numpy>=1.26
+pandas>=2.1
+pyarrow>=14
+scipy>=1.11
+matplotlib>=3.8
+scikit-learn>=1.3
+xgboost>=2.0
+optuna>=3.5
+libpysal>=4.10
+esda>=2.5
+spreg>=1.4
+pykrige>=1.7
+jupyter
+statsmodels>=0.14
