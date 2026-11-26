@@ -55,7 +55,9 @@ def load_model():
     meta = load_json("modelo_meta.json")
     if not meta:
         return None, {}
-    path = DATA / meta["archivo"]
+    path = DATA / meta.get("archivo", "")
+    if not path.is_file():
+        return None, meta
     if path.suffix == ".json":
         from xgboost import XGBRegressor
 
