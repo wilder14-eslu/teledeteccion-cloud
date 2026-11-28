@@ -12,6 +12,7 @@ from pathlib import Path
 import matplotlib
 import numpy as np
 import pandas as pd
+import plotly.graph_objects as go
 import pydeck as pdk
 import streamlit as st
 
@@ -76,22 +77,103 @@ def colorize(values: np.ndarray, cmap: str, lo: float, hi: float) -> np.ndarray:
     return (rgba[:, :3] * 255).astype(int)
 
 
-def grid_map(df: pd.DataFrame, col: str, cmap: str, symmetric: bool = False, colors=None) -> pdk.Deck:
+# --- Capa de visualización -------------------------------------------------------------
+
+ENGINE_PYDECK = "Pydeck (WebGL)"
+ENGINE_PLOTLY = "Plotly (compatible)"
+MAX_WEBGL_POINTS = 30_000  # por encima, el mapa WebGL se muestrea (solo el dibujo, no las métricas)
+
+LISA_ORDER = ["Alto-Alto", "Bajo-Bajo", "Alto-Bajo", "Bajo-Alto", "No significativo"]
+LISA_COLORS = {"Alto-Alto": (215, 25, 28), "Bajo-Bajo": (44, 123, 182), "Alto-Bajo": (253, 174, 97),
+               "Bajo-Alto": (171, 217, 233), "No significativo": (220, 220, 220)}
+
+
+def color_limits(values: pd.Series, symmetric: bool) -> tuple[float, float]:
+    # Escala robusta (percentiles 2 y 98); simétrica alrededor de 0 para anomalías y residuos
+    lo, hi = values.quantile([0.02, 0.98])
+    if symmetric:
+        lim = max(abs(lo), abs(hi))
+        lo, hi = -lim, lim
+    return float(lo), float(hi)
+
+
+def pydeck_map(df: pd.DataFrame, col: str, cmap: str, label: str, symmetric: bool = False,
+               categorical: bool = False) -> pdk.Deck:
     d = df[["lon", "lat", col]].copy()
-    if colors is None:
-        lo, hi = d[col].quantile([0.02, 0.98])
-        if symmetric:
-            lim = max(abs(lo), abs(hi)); lo, hi = -lim, lim
-        rgb = colorize(d[col].to_numpy(), cmap, lo, hi)
+    if len(d) > MAX_WEBGL_POINTS:
+        d = d.sample(MAX_WEBGL_POINTS, random_state=0)  # solo para dibujar más rápido
+    if categorical:
+        rgb = np.array([LISA_COLORS[v] for v in d[col]])
+        d["valor"] = d[col].astype(str)
     else:
-        rgb = colors
+        lo, hi = color_limits(d[col], symmetric)
+        rgb = colorize(d[col].to_numpy(), cmap, lo, hi)
+        d["valor"] = d[col].round(2)
     d["r"], d["g"], d["b"] = rgb[:, 0], rgb[:, 1], rgb[:, 2]
-    d["valor"] = d[col].round(2) if pd.api.types.is_numeric_dtype(d[col]) else d[col].astype(str)
     layer = pdk.Layer("ScatterplotLayer", d, get_position=["lon", "lat"], get_radius=135,
                       get_fill_color=["r", "g", "b", 200], pickable=True, radius_units="meters")
     view = pdk.ViewState(latitude=float(d.lat.mean()), longitude=float(d.lon.mean()), zoom=9.3)
     return pdk.Deck(layers=[layer], initial_view_state=view, map_style="light",
-                    tooltip={"text": "{valor}"})
+                    tooltip={"text": f"{label}: {{valor}}"})
+
+
+def mpl_colorscale(cmap: str, n: int = 11) -> list:
+    # Convierte un mapa de colores de matplotlib en una escala de Plotly (mismos colores en ambos motores)
+    cm = matplotlib.colormaps[cmap]
+    return [[i / (n - 1), matplotlib.colors.to_hex(cm(i / (n - 1)))] for i in range(n)]
+
+
+def plotly_map(df: pd.DataFrame, col: str, cmap: str, label: str, symmetric: bool = False,
+               categorical: bool = False, height: int = 620) -> go.Figure:
+    """Mapa sin WebGL: la grilla regular de 270 m se dibuja como un heatmap en coordenadas UTM.
+
+    Plotly dibuja los heatmaps como imagen (canvas 2D), no con WebGL, y la grilla completa
+    (unas 50 000 posiciones) se dibuja de una vez, así que no hace falta muestrear.
+    """
+    rows = np.arange(df.row270.min(), df.row270.max() + 1)
+    cols = np.arange(df.col270.min(), df.col270.max() + 1)
+    # Coordenadas del centro de cada fila y columna (km), a partir de las celdas observadas
+    step = 0.27
+    x0 = float((df.x_km - df.col270 * step).median())
+    y0 = float((df.y_km + df.row270 * step).median())
+    xs, ys = x0 + cols * step, y0 - rows * step
+    ri = (df.row270 - rows[0]).to_numpy()
+    ci = (df.col270 - cols[0]).to_numpy()
+    z = np.full((len(rows), len(cols)), np.nan)
+    if categorical:
+        codes = {lab: i for i, lab in enumerate(LISA_ORDER)}
+        z[ri, ci] = df[col].map(codes).to_numpy()
+        text = np.full(z.shape, "", dtype=object)
+        text[ri, ci] = df[col].to_numpy()
+        n = len(LISA_ORDER)
+        scale = []
+        for i, lab in enumerate(LISA_ORDER):  # escala discreta: un color por categoría
+            c = "rgb({},{},{})".format(*LISA_COLORS[lab])
+            scale += [[i / n, c], [(i + 1) / n, c]]
+        trace = go.Heatmap(x=xs, y=ys, z=z, text=text, zmin=-0.5, zmax=n - 0.5, colorscale=scale,
+                           hovertemplate="%{text}<br>Este %{x:.1f} km · Norte %{y:.1f} km<extra></extra>",
+                           colorbar=dict(title="LISA", tickvals=list(range(n)), ticktext=LISA_ORDER))
+    else:
+        z[ri, ci] = df[col].to_numpy()
+        lo, hi = color_limits(df[col], symmetric)
+        trace = go.Heatmap(x=xs, y=ys, z=z, zmin=lo, zmax=hi, colorscale=mpl_colorscale(cmap),
+                           hovertemplate=label + ": %{z:.2f}<br>Este %{x:.1f} km · Norte %{y:.1f} km<extra></extra>",
+                           colorbar=dict(title=label))
+    fig = go.Figure(trace)
+    fig.update_layout(height=height, margin=dict(l=60, r=10, t=10, b=50), plot_bgcolor="white",
+                      xaxis=dict(title="Este (km, UTM 18 S)", showgrid=False, zeroline=False),
+                      yaxis=dict(title="Norte (km)", showgrid=False, zeroline=False, scaleanchor="x", scaleratio=1))
+    return fig
+
+
+def show_map(container, df: pd.DataFrame, col: str, cmap: str, label: str, symmetric: bool = False,
+             categorical: bool = False, key: str = "") -> None:
+    # Dibuja el mapa con el motor elegido en la barra lateral
+    if st.session_state.get("engine", ENGINE_PLOTLY) == ENGINE_PYDECK:
+        container.pydeck_chart(pydeck_map(df, col, cmap, label, symmetric, categorical))
+    else:
+        container.plotly_chart(plotly_map(df, col, cmap, label, symmetric, categorical),
+                               width="stretch", key=key, config={"displaylogo": False})
 
 
 data = load_data()
@@ -106,10 +188,20 @@ c2.metric("Valores leídos desde la nube", f"{summary.get('valores_leidos', 0) /
 c3.metric("Filas Silver (celdas de 90 m)", f"{summary.get('filas_silver', 0):,}")
 c4.metric("Celdas Gold (270 m x año)", f"{len(data):,}")
 
-tab_map, tab_trend, tab_hot, tab_model, tab_arch = st.tabs(
-    ["Mapa por verano", "Evolución 2014-2026", "Puntos calientes", "Modelo en vivo", "Arquitectura"])
+SECTIONS = ["Mapa por verano", "Evolución 2014-2026", "Puntos calientes", "Modelo en vivo", "Arquitectura"]
 
-with tab_map:
+with st.sidebar:
+    st.radio("Motor de mapas", [ENGINE_PLOTLY, ENGINE_PYDECK], key="engine",
+             help="Plotly funciona en cualquier navegador porque no usa WebGL. "
+                  "Pydeck usa WebGL: es más fluido, pero falla si el navegador no tiene aceleración gráfica.")
+    st.caption("Si los mapas aparecen en blanco, usa «Plotly (compatible)».")
+
+# Navegación: a diferencia de st.tabs, solo se dibuja la sección activa,
+# así nunca hay más de dos mapas en pantalla a la vez
+section = st.radio("Sección", SECTIONS, horizontal=True, label_visibility="collapsed", key="section")
+st.divider()
+
+if section == "Mapa por verano":
     a, b = st.columns([1, 3])
     year = a.select_slider("Verano", options=years, value=years[-1])
     var = a.radio("Variable", list(VARIABLES), format_func=lambda k: VARIABLES[k][0])
@@ -117,9 +209,9 @@ with tab_map:
     a.metric("Celdas con dato", f"{len(sub):,}")
     a.metric("Mediana de temperatura", f"{sub.lst_c.median():.1f} °C")
     a.caption("La anomalía es la temperatura de la celda menos la mediana de Lima en ese verano.")
-    b.pydeck_chart(grid_map(sub, var, VARIABLES[var][1], symmetric=(var == "lst_anom")))
+    show_map(b, sub, var, VARIABLES[var][1], VARIABLES[var][0], symmetric=(var == "lst_anom"), key="map_year")
 
-with tab_trend:
+elif section == "Evolución 2014-2026":
     counts = data.groupby("celda_id").anio.nunique()
     stable = data[data.celda_id.isin(counts[counts >= 10].index)]
     q75 = stable.groupby("celda_id").ndbi.median().quantile(0.75)
@@ -132,7 +224,7 @@ with tab_trend:
                "Las diferencias entre años reflejan también la fecha y las condiciones de cada escena.")
     st.dataframe(trend.round(2).T, width="stretch")
 
-with tab_hot:
+elif section == "Puntos calientes":
     year_h = st.select_slider("Verano ", options=years, value=years[-1])
 
     @st.cache_data(show_spinner="Calculando LISA y Gi*...")
@@ -154,16 +246,13 @@ with tab_hot:
         return sub, float(Moran(z, w, permutations=99).I)
 
     hs, moran_i = hotspots(year_h)
-    palette = {"Alto-Alto": (215, 25, 28), "Bajo-Bajo": (44, 123, 182), "Alto-Bajo": (253, 174, 97),
-               "Bajo-Alto": (171, 217, 233), "No significativo": (220, 220, 220)}
-    cols = np.array([palette[v] for v in hs.lisa])
     x, y = st.columns([3, 1])
-    x.pydeck_chart(grid_map(hs, "lisa", "", colors=cols))
+    show_map(x, hs, "lisa", "", "Conglomerado LISA", categorical=True, key="map_lisa")
     y.metric("I de Moran global", f"{moran_i:.3f}")
     y.dataframe(hs.lisa.value_counts().rename("celdas"))
     y.caption("LISA con 8 vecinos, 199 permutaciones y control FDR al 5 %.")
 
-with tab_model:
+elif section == "Modelo en vivo":
     model, meta = load_model()
     if model is None:
         st.info("El modelo todavía no fue exportado desde Databricks (notebook 07).")
@@ -181,15 +270,15 @@ with tab_model:
         k4.metric("Uso", "prueba" if year_m > M.CUTOFF_YEAR else "entrenamiento")
         l, r = st.columns(2)
         l.caption("Anomalía predicha (°C)")
-        l.pydeck_chart(grid_map(sub, "prediccion", "RdBu_r", symmetric=True))
+        show_map(l, sub, "prediccion", "RdBu_r", "Anomalía predicha (°C)", symmetric=True, key="map_pred")
         r.caption("Residuo: observada menos predicha (°C)")
-        r.pydeck_chart(grid_map(sub, "residuo", "RdBu_r", symmetric=True))
+        show_map(r, sub, "residuo", "RdBu_r", "Residuo (°C)", symmetric=True, key="map_resid")
         st.subheader("Comparación de modelos en Databricks")
         st.dataframe(pd.DataFrame(meta["resultados"]).set_index("modelo").round(3), width="stretch")
         if (DATA / "mapa_prediccion.png").exists():
             st.image(str(DATA / "mapa_prediccion.png"), caption="Inferencia batch con Spark (notebook 06)")
 
-with tab_arch:
+else:  # Arquitectura
     st.graphviz_chart("""
 digraph G {
   rankdir=LR; node [shape=box, style="rounded,filled", fillcolor="#f2f2f2", fontname="Helvetica"];
