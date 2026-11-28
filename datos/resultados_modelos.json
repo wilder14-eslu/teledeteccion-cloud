@@ -1,18 +1,9 @@
 {
-  "modelo_final": "Random Forest",
-  "modelo_uri": "models:/workspace.lima_lst.modelo_lst/3",
+  "modelo_final": "XGBoost Optuna",
+  "modelo_uri": "models:/workspace.lima_lst.modelo_lst/5",
   "filas_entrenamiento": 264116,
   "filas_prueba": 97865,
   "resultados": [
-    {
-      "modelo": "Random Forest",
-      "cv_rmse": 4.344063895866697,
-      "cv_mae": 3.278611069527199,
-      "cv_r2": 0.5601880326371627,
-      "test_rmse": 2.4632329302755154,
-      "test_mae": 1.8754754600422763,
-      "test_r2": 0.7828583111215405
-    },
     {
       "modelo": "XGBoost Optuna",
       "cv_rmse": 4.238105702400405,
@@ -30,6 +21,15 @@
       "test_rmse": 2.5935925119861047,
       "test_mae": 2.0023588332994082,
       "test_r2": 0.7592669407852415
+    },
+    {
+      "modelo": "Random Forest",
+      "cv_rmse": 4.344063895866697,
+      "cv_mae": 3.278611069527199,
+      "cv_r2": 0.5601880326371628,
+      "test_rmse": 2.4632329302755154,
+      "test_mae": 1.8754754600422763,
+      "test_r2": 0.7828583111215405
     },
     {
       "modelo": "Regresión lineal",
